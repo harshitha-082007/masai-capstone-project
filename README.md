@@ -387,11 +387,11 @@ The file contains 480 test subscribers.
 
 ## Part C – Customer Segmentation and Revenue Risk
 
-To be completed.
+Customer segmentation was performed using K-Means clustering. Segment profiles and revenue risk were analysed, and a retention priority list was generated.
 
 ## Part D – Support Copilot
 
-To be completed.
+Implemented a Support Copilot with LLM-based ticket classification, structured extraction, RAG policy retrieval, and automated retention briefs.
 
 ## Limitations and Next Steps
 
