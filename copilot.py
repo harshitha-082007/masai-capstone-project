@@ -5,14 +5,13 @@ import sqlite3
 import pandas as pd
 import numpy as np
 import joblib
-
 from features import build_features, FEATURE_COLUMNS
 from llm_client import call_llm
 import mock_llm
 
 
 def build_brief(subscriber_id):
-    """Build a retention brief for one subscriber."""
+    """Build and validate a retention brief."""
 
     conn = sqlite3.connect("data/tataplay.db")
 
@@ -53,10 +52,8 @@ def build_brief(subscriber_id):
     ]
 
     if not priority_row.empty:
-        prob_column = next(
-            c for c in priority.columns if "prob" in c.lower()
-        )
-        expected = float(priority_row.iloc[0][prob_column])
+        prob_col = next(c for c in priority.columns if "prob" in c.lower())
+        expected = float(priority_row.iloc[0][prob_col])
         assert round(probability, 4) == round(expected, 4)
 
     risk = (
@@ -69,45 +66,39 @@ def build_brief(subscriber_id):
     segment_row = segments[
         segments["subscriber_id"].astype(str) == str(subscriber_id)
     ]
-
     segment = (
         str(segment_row.iloc[0]["segment_name"])
         if not segment_row.empty else "Unknown"
     )
 
-    if risk == "High" and failed_count >= 3:
-        action = "Auto-renew setup call plus grace extension"
-    elif risk == "High" and tenure >= 12:
-        action = "Loyalty discount of 15%"
-    elif risk == "High":
-        action = "Free add-on pack for 2 months"
-    else:
-        action = "No offer"
-
     policy_source = "retention_offers_policy.txt"
 
-    messages = [
-        {
-            "role": "system",
-            "content": (
-                "RETENTION BRIEF. Return one JSON object only. "
-                "Use these exact facts and action. Do not change them. "
-                "Include subscriber_id, risk_band, recommended_action, "
-                "and policy_source."
-            )
-        },
-        {
-            "role": "user",
-            "content": f"""FACTS:
+    with open(
+        "data/policies/retention_offers_policy.txt",
+        encoding="utf-8"
+    ) as f:
+        policy_text = f.read()
+
+    user_message = f"""FACTS:
 subscriber_id: {subscriber_id}
 risk_band: {risk}
 tenure_months: {tenure}
 failed_recharges_6m: {failed_count}
 segment: {segment}
 
-REQUIRED ACTION: {action}
-POLICY SOURCE: {policy_source}"""
-        }
+POLICY CONTEXT:
+[{policy_source}]
+{policy_text}"""
+
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "RETENTION BRIEF. Return one JSON object only. "
+                "Use the facts and policy context. Do not invent offers."
+            )
+        },
+        {"role": "user", "content": user_message}
     ]
 
     reply = call_llm(messages)
@@ -116,11 +107,13 @@ POLICY SOURCE: {policy_source}"""
         try:
             start = reply.find("{")
             end = reply.rfind("}") + 1
+            if start < 0 or end <= start:
+                raise ValueError("No JSON object returned")
+
             brief = json.loads(reply[start:end])
 
             assert str(brief["subscriber_id"]) == str(subscriber_id)
             assert brief["risk_band"] == risk
-            assert brief["recommended_action"] == action
             assert brief["policy_source"] == policy_source
 
             return {
@@ -171,9 +164,9 @@ def main():
 
     with open(
         "outputs/retention_briefs.jsonl", "w", encoding="utf-8"
-    ) as file:
+    ) as f:
         for result in results:
-            file.write(json.dumps(result) + "\n")
+            f.write(json.dumps(result) + "\n")
 
     valid = [r for r in results if r.get("status") == "valid"]
 
@@ -181,9 +174,10 @@ def main():
     print("Processed:", len(results))
     print("Valid:", len(valid))
     print("Manual review:", len(results) - len(valid))
-    print("Risk bands:", pd.Series(
-        [r["risk_band"] for r in valid]
-    ).value_counts().to_dict())
+    print(
+        "Risk bands:",
+        pd.Series([r["risk_band"] for r in valid]).value_counts().to_dict()
+    )
     print("Saved: outputs/retention_briefs.jsonl")
 
 

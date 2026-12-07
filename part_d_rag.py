@@ -1,15 +1,13 @@
+
 import os
 import re
-import csv
 import pandas as pd
 import chromadb
-from chromadb.utils import embedding_functions
+from sklearn.feature_extraction.text import TfidfVectorizer
 import mock_llm
 from llm_client import call_llm
 
 POLICY_DIR = "data/policies"
-OUTPUT_DIR = "outputs"
-os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 
 def chunk_text(text, size=400, overlap=60):
@@ -22,38 +20,51 @@ def chunk_text(text, size=400, overlap=60):
     return chunks
 
 
-def build_index(size=400, overlap=60):
-    """Build an in-memory Chroma vector database."""
-    client = chromadb.Client()
-    embedding = embedding_functions.SentenceTransformerEmbeddingFunction(
-        model_name="all-MiniLM-L6-v2"
-    )
-    collection = client.create_collection(
-        name="policies",
-        metadata={"hnsw:space": "cosine"},
-        embedding_function=embedding
-    )
+def build_index():
+    """Build a Chroma index using local TF-IDF embeddings."""
+    global vectorizer
 
-    ids, documents, metadatas = [], [], []
+    ids, documents, metadata = [], [], []
 
     for filename in sorted(os.listdir(POLICY_DIR)):
-        if not filename.endswith(".txt"):
-            continue
-        with open(os.path.join(POLICY_DIR, filename), encoding="utf-8") as file:
-            text = file.read()
+        if filename.endswith(".txt"):
+            with open(os.path.join(POLICY_DIR, filename), encoding="utf-8") as f:
+                content = f.read()
 
-        for number, chunk in enumerate(chunk_text(text, size, overlap)):
-            ids.append(f"{filename}_{number}")
-            documents.append(chunk)
-            metadatas.append({"source": filename, "chunk": number})
+            for number, chunk in enumerate(chunk_text(content)):
+                ids.append(f"{filename}_{number}")
+                documents.append(chunk)
+                metadata.append({"source": filename, "chunk": number})
 
-    collection.add(ids=ids, documents=documents, metadatas=metadatas)
+    vectorizer = TfidfVectorizer()
+    vectors = vectorizer.fit_transform(documents).toarray()
+
+    client = chromadb.Client()
+    collection = client.create_collection(
+        name="policy_assistant",
+        metadata={"hnsw:space": "cosine"}
+    )
+
+    collection.add(
+        ids=ids,
+        documents=documents,
+        metadatas=metadata,
+        embeddings=vectors.tolist()
+    )
+
+    print("Policy chunks:", len(documents))
     return collection
 
 
-def retrieve(collection, query, k=3):
-    """Retrieve the most relevant policy chunks."""
-    result = collection.query(query_texts=[query], n_results=k)
+def retrieve(collection, question, k=3):
+    """Retrieve the three most relevant policy chunks."""
+    query_vector = vectorizer.transform([question]).toarray()[0]
+
+    result = collection.query(
+        query_embeddings=[query_vector.tolist()],
+        n_results=min(k, collection.count())
+    )
+
     matches = []
     for i, document in enumerate(result["documents"][0]):
         matches.append({
@@ -61,43 +72,43 @@ def retrieve(collection, query, k=3):
             "similarity": 1 - result["distances"][0][i],
             "text": document
         })
+
     return matches
 
 
 def answer(collection, question, threshold=0.32):
-    """Answer a question using retrieved policy context."""
+    """Generate an answer using retrieved policy context."""
     matches = retrieve(collection, question)
 
     if matches[0]["similarity"] < threshold:
         return "I don't have enough information to answer that."
 
     context = "\n\n".join(
-        f"[{item['source']}]\n{item['text']}" for item in matches
+        f"[{m['source']}]\n{m['text']}" for m in matches
     )
 
-    messages = [
+    return call_llm([
         {
             "role": "system",
             "content": (
-                "POLICY ASSISTANT. Answer only using the supplied policy context. "
-                "If the answer is not in the context, say you do not have enough information."
+                "POLICY ASSISTANT. Answer only using the supplied policy "
+                "context. Do not invent information."
             )
         },
         {
             "role": "user",
             "content": f"CONTEXT:\n{context}\nQUESTION:\n{question}"
         }
-    ]
-    return call_llm(messages)
+    ])
 
 
 def run_task4():
-    """Evaluate the policy retrieval and grounded assistant."""
-    print("Building policy index...")
+    """Evaluate policy retrieval and grounded answers."""
     collection = build_index()
-
     questions = pd.read_csv("data/raw/policy_eval.csv")
     results = []
+
+    mock_llm.reset()
 
     for _, row in questions.iterrows():
         question = str(row["question"])
@@ -124,13 +135,12 @@ def run_task4():
             "ungrounded_answer": ungrounded
         })
 
-    output = "outputs/rag_eval.csv"
-    pd.DataFrame(results).to_csv(output, index=False)
+    os.makedirs("outputs", exist_ok=True)
+    pd.DataFrame(results).to_csv("outputs/rag_eval.csv", index=False)
 
-    print("\nRAG EVALUATION")
     print("Questions:", len(results))
     print("Top 3 correct:", sum(r["hit_at_3"] for r in results))
-    print("Saved:", output)
+    print("Saved: outputs/rag_eval.csv")
 
 
 if __name__ == "__main__":
