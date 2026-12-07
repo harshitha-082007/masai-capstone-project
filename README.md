@@ -398,3 +398,6 @@ To be completed.
 - Part A uses the supplied generated datasets.
 - Missing values are intentionally retained in Part A.
 - Churn prediction, customer segmentation, revenue risk analysis and support automation will be implemented in the remaining parts.
+
+
+Part C note: The retention priority list is built from test-set subscribers whose outcome is already known, so it illustrates the method and is not a forward-looking evaluation.
