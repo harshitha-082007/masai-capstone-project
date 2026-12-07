@@ -401,3 +401,31 @@ To be completed.
 
 
 Part C note: The retention priority list is built from test-set subscribers whose outcome is already known, so it illustrates the method and is not a forward-looking evaluation.
+## Part D — Task 1: Reliable LLM Client
+
+Created `llm_client.py` with a reusable `call_llm()` function.
+
+### Features
+- Supports mock mode by default and live mode using environment variables.
+- Sends the required model, messages, temperature and max_tokens.
+- Includes Authorization and Content-Type headers.
+- Retries HTTP 429 errors up to 3 times using exponential backoff.
+- Raises clear errors for HTTP 400, 401 and 404.
+- Detects responses truncated because of the token limit.
+- Does not store conversation memory; previous messages must be included in the request.
+
+### Test Results
+
+| Test | Result |
+|---|---|
+| Missing Authorization header | HTTP 401 |
+| Incorrect API URL | HTTP 404 |
+| max_tokens = 3 | Response truncated (`finish_reason = length`) |
+| No previous conversation | I do not know your name. |
+| Previous conversation included | Your name is Asha. |
+| 30 successful requests | 33 total API calls |
+| Recovered rate limits | 3 |
+
+### Live Mode
+
+Mock mode is used by default. To use the live API, set `LLM_MODE=live` and provide `OPENROUTER_API_KEY` as an environment variable. The API key is never stored in the source code.
